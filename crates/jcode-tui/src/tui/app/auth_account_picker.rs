@@ -483,7 +483,7 @@ impl App {
         .unwrap_or_default()
         .to_ascii_lowercase();
 
-        let mut models = Vec::with_capacity(claude_accounts.len() + openai_accounts.len() + 4);
+        let mut models = Vec::with_capacity(claude_accounts.len() + openai_accounts.len() + 2);
         let mut selected = 0usize;
 
         for account in &claude_accounts {
@@ -637,76 +637,6 @@ impl App {
             }],
             action: crate::tui::PickerAction::Account(crate::tui::AccountPickerAction::Add {
                 provider_id: "openai".to_string(),
-            }),
-            selected_option: 0,
-            is_current: false,
-            is_default: false,
-            is_favorite: false,
-            recommended: false,
-            recommendation_rank: usize::MAX,
-            usage_score: 0,
-            old: false,
-            created_date: None,
-            effort: None,
-        });
-
-        let replace_claude = claude_accounts
-            .iter()
-            .find(|account| account.label == claude_active)
-            .map(|account| account.label.clone())
-            .or_else(|| claude_accounts.first().map(|account| account.label.clone()))
-            .unwrap_or_else(crate::auth::claude::primary_account_label);
-        models.push(crate::tui::PickerEntry {
-            name: "replace Claude account".to_string(),
-            options: vec![crate::tui::PickerOption {
-                provider: "Claude".to_string(),
-                api_method: "replace".to_string(),
-                available: !claude_accounts.is_empty(),
-                detail: if claude_accounts.is_empty() {
-                    "no saved accounts yet".to_string()
-                } else {
-                    format!("refresh {}", replace_claude)
-                },
-                estimated_reference_cost_micros: None,
-            }],
-            action: crate::tui::PickerAction::Account(crate::tui::AccountPickerAction::Replace {
-                provider_id: "claude".to_string(),
-                label: replace_claude,
-            }),
-            selected_option: 0,
-            is_current: false,
-            is_default: false,
-            is_favorite: false,
-            recommended: false,
-            recommendation_rank: usize::MAX,
-            usage_score: 0,
-            old: false,
-            created_date: None,
-            effort: None,
-        });
-
-        let replace_openai = openai_accounts
-            .iter()
-            .find(|account| account.label == openai_active)
-            .map(|account| account.label.clone())
-            .or_else(|| openai_accounts.first().map(|account| account.label.clone()))
-            .unwrap_or_else(crate::auth::codex::primary_account_label);
-        models.push(crate::tui::PickerEntry {
-            name: "replace OpenAI account".to_string(),
-            options: vec![crate::tui::PickerOption {
-                provider: "OpenAI".to_string(),
-                api_method: "replace".to_string(),
-                available: !openai_accounts.is_empty(),
-                detail: if openai_accounts.is_empty() {
-                    "no saved accounts yet".to_string()
-                } else {
-                    format!("refresh {}", replace_openai)
-                },
-                estimated_reference_cost_micros: None,
-            }],
-            action: crate::tui::PickerAction::Account(crate::tui::AccountPickerAction::Replace {
-                provider_id: "openai".to_string(),
-                label: replace_openai,
             }),
             selected_option: 0,
             is_current: false,

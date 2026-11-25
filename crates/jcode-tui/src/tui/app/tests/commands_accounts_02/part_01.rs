@@ -708,6 +708,69 @@ fn test_account_priority_keys_persist_reset_and_preserve_membership() {
 }
 
 #[test]
+fn test_account_picker_omits_replacement_rows_with_or_without_saved_accounts() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        for saved in [false, true] {
+            if saved {
+                crate::auth::claude::upsert_account(crate::auth::claude::AnthropicAccount {
+                    label: "work".into(),
+                    access: "test-access".into(),
+                    refresh: "test-refresh".into(),
+                    expires: chrono::Utc::now().timestamp_millis() + 60_000,
+                    email: Some("claude@example.com".into()),
+                    scopes: Vec::new(),
+                    subscription_type: Some("pro".into()),
+                })
+                .unwrap();
+                crate::auth::codex::upsert_account(crate::auth::codex::OpenAiAccount {
+                    label: "work".into(),
+                    access_token: "test-access".into(),
+                    refresh_token: "test-refresh".into(),
+                    id_token: None,
+                    account_id: None,
+                    expires_at: None,
+                    email: Some("openai@example.com".into()),
+                })
+                .unwrap();
+            }
+            app.input = "/account".into();
+            app.submit_input();
+            let picker = app.inline_interactive_state.as_ref().unwrap();
+            let visible: Vec<_> = picker
+                .filtered
+                .iter()
+                .map(|&index| &picker.entries[index])
+                .collect();
+            assert!(
+                !visible
+                    .iter()
+                    .any(|entry| entry.name.starts_with("replace "))
+            );
+            assert!(!visible.iter().any(|entry| matches!(
+                entry.action,
+                crate::tui::PickerAction::Account(crate::tui::AccountPickerAction::Replace { .. })
+            )));
+            for (provider, name) in [
+                ("claude", "new Claude account"),
+                ("openai", "new OpenAI account"),
+            ] {
+                assert!(visible.iter().any(|entry| entry.name == name && matches!(
+                    &entry.action,
+                    crate::tui::PickerAction::Account(crate::tui::AccountPickerAction::Add { provider_id })
+                        if provider_id == provider
+                )));
+                assert_eq!(visible.iter().filter(|entry| matches!(
+                    &entry.action,
+                    crate::tui::PickerAction::Account(crate::tui::AccountPickerAction::Switch { provider_id, .. })
+                        if provider_id == provider
+                )).count(), usize::from(saved));
+            }
+        }
+    });
+}
+
+#[test]
 fn test_account_command_opens_account_picker() {
     with_temp_jcode_home(|| {
         let now_ms = chrono::Utc::now().timestamp_millis();
