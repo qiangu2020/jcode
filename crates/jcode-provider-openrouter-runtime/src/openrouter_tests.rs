@@ -1270,6 +1270,8 @@ fn make_provider() -> OpenRouterProvider {
         reasoning_effort_support: None,
         disable_reasoning_heuristics: false,
         static_reasoning_config: HashMap::new(),
+        static_model_parameters: HashMap::new(),
+        force_responses_api: false,
         max_tokens: None,
         extra_body: None,
         static_models: Vec::new(),
@@ -1305,6 +1307,8 @@ fn make_custom_compatible_provider() -> OpenRouterProvider {
         reasoning_effort_support: None,
         disable_reasoning_heuristics: false,
         static_reasoning_config: HashMap::new(),
+        static_model_parameters: HashMap::new(),
+        force_responses_api: false,
         max_tokens: None,
         extra_body: None,
         static_models: Vec::new(),
@@ -1349,7 +1353,7 @@ fn spawn_single_response_models_server(body: &'static str) -> (String, mpsc::Rec
     (format!("http://{addr}/v1"), request_rx)
 }
 
-fn spawn_single_response_chat_server() -> (String, mpsc::Receiver<String>) {
+pub(super) fn spawn_single_response_chat_server() -> (String, mpsc::Receiver<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake provider server");
     let addr = listener.local_addr().expect("fake provider addr");
     let (request_tx, request_rx) = mpsc::channel();
@@ -2198,6 +2202,7 @@ fn named_openai_compatible_model_context_window_overrides_default() {
             reasoning: None,
             reasoning_effort: None,
             input: Vec::new(),
+            ..Default::default()
         }],
         ..Default::default()
     };
@@ -2227,6 +2232,7 @@ fn named_profile_context_window_survives_provider_qualified_model() {
             reasoning: None,
             reasoning_effort: None,
             input: Vec::new(),
+            ..Default::default()
         }],
         ..Default::default()
     };

@@ -161,6 +161,9 @@ pub(crate) fn ensure_model_allowed_for_subscription(model: &str) -> Result<()> {
 }
 
 /// Dynamic cache of model context window sizes, populated from API at startup.
+static CONFIG_CONTEXT_LIMIT_CACHE: std::sync::LazyLock<RwLock<HashMap<String, usize>>> =
+    std::sync::LazyLock::new(|| RwLock::new(HashMap::new()));
+
 static CONTEXT_LIMIT_CACHE: std::sync::LazyLock<RwLock<HashMap<String, usize>>> =
     std::sync::LazyLock::new(|| RwLock::new(HashMap::new()));
 
@@ -614,11 +617,79 @@ pub fn context_limit_for_model_with_provider(
     model: &str,
     provider_hint: Option<&str>,
 ) -> Option<usize> {
-    context_limit_for_model_with_provider_and_cache(
-        model,
-        provider_hint,
-        cached_context_limit_for_model,
-    )
+    context_limit_with_config(model, provider_hint, crate::config::config())
+}
+
+fn context_limit_with_config(
+    model: &str,
+    provider_hint: Option<&str>,
+    cfg: &crate::config::Config,
+) -> Option<usize> {
+    // Unknown explicit hints are named endpoints, never infer a native provider
+    // from the model name on those routes.
+    let provider = match provider_hint {
+        Some(hint) => provider_key_from_hint(Some(hint)),
+        None => core_provider_for_model_with_hint(model, None),
+    };
+    let native = matches!(provider, Some("claude" | "openai"));
+    if let Some(limit) = configured_native_context_limit(model, provider, cfg) {
+        return Some(limit);
+    }
+    if let Some(limit) =
+        provider_hint.and_then(|hint| configured_profile_context_limit(model, hint, cfg))
+    {
+        return Some(limit);
+    }
+    context_limit_for_model_with_provider_and_cache(model, provider_hint, |key| {
+        if native {
+            CONTEXT_LIMIT_CACHE.read().ok()?.get(key).copied()
+        } else {
+            cached_context_limit_for_model(key)
+        }
+    })
+}
+
+fn configured_profile_context_limit(
+    model: &str,
+    hint: &str,
+    cfg: &crate::config::Config,
+) -> Option<usize> {
+    let (profile_id, profile) = cfg
+        .providers
+        .iter()
+        .find(|(id, _)| id.trim().eq_ignore_ascii_case(hint.trim()))?;
+    let requested = model.trim();
+    let prefix = format!("{}:", profile_id.trim());
+    let bare = requested
+        .get(..prefix.len())
+        .filter(|head| head.eq_ignore_ascii_case(&prefix))
+        .map_or(requested, |_| &requested[prefix.len()..]);
+    profile.models.iter().find_map(|entry| {
+        let limit = entry.context_window.filter(|limit| *limit > 0)?;
+        entry.id.trim().eq_ignore_ascii_case(bare).then_some(limit)
+    })
+}
+
+fn configured_native_context_limit(
+    model: &str,
+    provider: Option<&str>,
+    cfg: &crate::config::Config,
+) -> Option<usize> {
+    let limits = match provider {
+        Some("claude") => &cfg.provider.context_windows.claude,
+        Some("openai") => &cfg.provider.context_windows.openai,
+        _ => return None,
+    };
+    let normalized = model.trim().to_ascii_lowercase();
+    let bare = normalized
+        .strip_prefix(&format!("{}:", provider?))
+        .unwrap_or(&normalized);
+    let lookup = |candidate: &str| {
+        limits.iter().find_map(|(id, &limit)| {
+            (limit > 0 && id.trim().eq_ignore_ascii_case(candidate)).then_some(limit)
+        })
+    };
+    lookup(bare).or_else(|| bare.strip_suffix("[1m]").and_then(lookup))
 }
 
 pub fn resolve_model_capabilities(model: &str, provider_hint: Option<&str>) -> ModelCapabilities {
@@ -1184,5 +1255,120 @@ mod scoped_refresh_tests {
             OPENAI_MODEL_CATALOG_SERVICE.refresh_throttled(&scope),
             "completion must apply retry throttling to the captured scope, not the active login"
         );
+    }
+}
+
+#[cfg(test)]
+mod native_context_override_tests {
+    use super::*;
+
+    #[test]
+    fn native_aliases_fall_back_to_base_override_but_exact_alias_wins() {
+        let mut cfg = crate::config::Config::default();
+        cfg.provider
+            .context_windows
+            .openai
+            .insert("gpt-6.2-astra".into(), 922_000);
+        assert_eq!(
+            context_limit_with_config("gpt-6.2-astra[1m]", Some("openai"), &cfg),
+            Some(922_000)
+        );
+        assert_eq!(
+            context_limit_with_config(" OPENAI:GPT-6.2-ASTRA[1M] ", Some("openai"), &cfg),
+            Some(922_000)
+        );
+        cfg.provider
+            .context_windows
+            .openai
+            .insert("GPT-6.2-ASTRA[1M]".into(), 1_000_000);
+        assert_eq!(
+            context_limit_with_config("gpt-6.2-astra[1m]", Some("openai"), &cfg),
+            Some(1_000_000)
+        );
+    }
+
+    #[test]
+    fn native_overrides_win_and_stay_provider_scoped() {
+        let mut cfg = crate::config::Config::default();
+        cfg.provider
+            .context_windows
+            .claude
+            .insert("Claude-Opus-4-6".into(), 777_000);
+        cfg.provider
+            .context_windows
+            .openai
+            .insert("gpt-native-override-test".into(), 333_000);
+        CONTEXT_LIMIT_CACHE
+            .write()
+            .unwrap()
+            .insert("gpt-native-override-test".into(), 1_050_000);
+        assert_eq!(
+            context_limit_with_config("claude:claude-opus-4-6", Some("claude"), &cfg),
+            Some(777_000)
+        );
+        assert_eq!(
+            context_limit_with_config("gpt-native-override-test", Some("openai"), &cfg),
+            Some(333_000)
+        );
+        assert_ne!(
+            context_limit_with_config("gpt-native-override-test", Some("claude"), &cfg),
+            Some(333_000)
+        );
+        assert_ne!(
+            context_limit_with_config("gpt-native-override-test", Some("congee"), &cfg),
+            Some(333_000)
+        );
+        CONTEXT_LIMIT_CACHE
+            .write()
+            .unwrap()
+            .remove("gpt-native-override-test");
+    }
+
+    #[test]
+    fn named_profiles_resolve_exact_ids_without_cross_profile_collisions() {
+        let mut cfg = crate::config::Config::default();
+        for (profile_id, limit) in [("alpha", 11_000), ("beta", 22_000)] {
+            let mut profile = crate::config::NamedProviderConfig::default();
+            profile
+                .models
+                .push(crate::config::NamedProviderModelConfig {
+                    id: "vendor/shared-context-test".into(),
+                    context_window: Some(limit),
+                    ..Default::default()
+                });
+            cfg.providers.insert(profile_id.into(), profile);
+        }
+        assert_eq!(
+            context_limit_with_config("vendor/shared-context-test", Some("alpha"), &cfg),
+            Some(11_000)
+        );
+        assert_eq!(
+            context_limit_with_config("beta:vendor/shared-context-test", Some("beta"), &cfg),
+            Some(22_000)
+        );
+    }
+
+    #[test]
+    fn named_profile_context_does_not_pollute_native_openai() {
+        let mut cfg = crate::config::Config::default();
+        let mut profile = crate::config::NamedProviderConfig::default();
+        profile
+            .models
+            .push(crate::config::NamedProviderModelConfig {
+                id: "gpt-native-collision-test".into(),
+                context_window: Some(42_000),
+                ..Default::default()
+            });
+        cfg.providers.insert("congee".into(), profile);
+        populate_context_limits_from_config_value(&cfg);
+        assert_eq!(
+            context_limit_with_config("gpt-native-collision-test", Some("congee"), &cfg),
+            Some(42_000)
+        );
+        assert_ne!(
+            context_limit_with_config("gpt-native-collision-test", Some("openai"), &cfg),
+            Some(42_000)
+        );
+        populate_context_limits_from_config_value(&crate::config::Config::default());
     }
 }

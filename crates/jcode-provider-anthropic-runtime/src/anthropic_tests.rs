@@ -91,12 +91,29 @@ fn test_effectively_1m_requires_explicit_suffix() {
 }
 
 #[test]
-fn test_oauth_beta_headers_require_explicit_1m_suffix() {
-    assert_eq!(oauth_beta_headers("claude-opus-4-6"), OAUTH_BETA_HEADERS);
+fn test_oauth_beta_headers_keep_default_and_explicit_suffix_behavior() {
     assert_eq!(
-        oauth_beta_headers("claude-opus-4-6[1m]"),
+        oauth_beta_headers("claude-opus-4-6", 200_000),
+        OAUTH_BETA_HEADERS
+    );
+    assert_eq!(
+        oauth_beta_headers("claude-opus-4-6[1m]", 1_048_576),
         OAUTH_BETA_HEADERS_1M
     );
+}
+
+#[test]
+fn test_oauth_beta_headers_follow_configured_opt_in_context() {
+    for model in ["claude-opus-4-6", "claude-sonnet-4-6"] {
+        assert_eq!(oauth_beta_headers(model, 1_000_000), OAUTH_BETA_HEADERS_1M);
+        assert!(needs_long_context_beta(model, 250_000));
+        assert_eq!(oauth_beta_headers(model, 100_000), OAUTH_BETA_HEADERS);
+    }
+    // Native-1M models need no beta, and a budget cannot enable long context
+    // on an older model without a supported opt-in path.
+    for model in ["claude-opus-4-8", "claude-haiku-4-5"] {
+        assert_eq!(oauth_beta_headers(model, 1_000_000), OAUTH_BETA_HEADERS);
+    }
 }
 
 #[path = "anthropic_tests/reasoning_tests.rs"]

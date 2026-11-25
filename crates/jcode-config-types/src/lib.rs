@@ -500,6 +500,14 @@ pub struct NamedProviderModelConfig {
     pub context_window: Option<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub input: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasoning_efforts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_disable_mode: Option<String>,
+    #[serde(default)]
+    pub reasoning_required: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1203,9 +1211,20 @@ impl Default for FeatureConfig {
 mod web_search;
 pub use web_search::*;
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NativeContextWindows {
+    /// Per-model token limits for the native Anthropic route.
+    pub claude: BTreeMap<String, usize>,
+    /// Per-model token limits for the native OpenAI route.
+    pub openai: BTreeMap<String, usize>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProviderConfig {
+    /// Positive native token limits override catalog and built-in limits.
+    pub context_windows: NativeContextWindows,
     /// Default model to use (e.g. "claude-opus-4-8", "copilot:claude-opus-4.6")
     pub default_model: Option<String>,
     /// Default provider to use (claude|openai|copilot|openrouter)
@@ -1287,6 +1306,7 @@ pub struct ProviderConfig {
 impl Default for ProviderConfig {
     fn default() -> Self {
         Self {
+            context_windows: NativeContextWindows::default(),
             default_model: None,
             default_provider: None,
             openai_reasoning_effort: Some("low".to_string()),

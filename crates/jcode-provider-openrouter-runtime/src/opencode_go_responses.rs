@@ -65,7 +65,7 @@ pub(crate) fn build_request(
     if !system.is_empty() {
         request["instructions"] = Value::String(system.to_string());
     }
-    if let Some(effort) = reasoning_effort.filter(|value| *value != "none") {
+    if let Some(effort) = reasoning_effort {
         request["reasoning"] = serde_json::json!({ "effort": effort });
     }
     if let Some(max_output_tokens) = max_output_tokens {

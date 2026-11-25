@@ -71,6 +71,8 @@ impl OpenRouterProvider {
             reasoning_effort_support: None,
             disable_reasoning_heuristics: false,
             static_reasoning_config: HashMap::new(),
+            static_model_parameters: HashMap::new(),
+            force_responses_api: false,
             max_tokens: Self::configured_max_tokens(Some(&resolved.id)),
             extra_body: Self::resolve_extra_body(None, &resolved.env_file),
             static_models,

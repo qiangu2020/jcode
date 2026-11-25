@@ -377,6 +377,11 @@ pub(crate) fn openai_route_context_limit_resolver() -> impl Fn(&str, &str) -> Op
     let api_scope = configured_openai_api_key_catalog_scope();
     let oauth_scope = current_openai_account_scope();
     move |model, api_method| {
+        if let Some(limit) =
+            configured_native_context_limit(model, Some("openai"), crate::config::config())
+        {
+            return Some(limit);
+        }
         let scope = if matches!(
             jcode_provider_core::ModelRouteApiMethod::parse(api_method),
             jcode_provider_core::ModelRouteApiMethod::OpenAIApiKey
@@ -428,6 +433,9 @@ pub fn persist_anthropic_model_catalog_for_scope(scope: &str, catalog: &Anthropi
 
 /// Look up a cached context limit for a model.
 pub fn cached_context_limit_for_model(model: &str) -> Option<usize> {
+    if let Some(limit) = CONFIG_CONTEXT_LIMIT_CACHE.read().ok()?.get(model).copied() {
+        return Some(limit);
+    }
     let cache = CONTEXT_LIMIT_CACHE.read().ok()?;
     cache.get(model).copied()
 }
@@ -485,8 +493,8 @@ pub fn populate_context_limits_from_config_value(cfg: &crate::config::Config) {
             }
         }
     }
-    if !limits.is_empty() {
-        populate_context_limits(limits);
+    if let Ok(mut cache) = CONFIG_CONTEXT_LIMIT_CACHE.write() {
+        *cache = limits;
     }
 }
 

@@ -65,8 +65,8 @@ impl Provider for OpenRouterProvider {
             return self.complete_azure_responses(messages, tools, system).await;
         }
         let model = self.model.read().await.clone();
-        let responses_api =
-            model_uses_responses_api(&self.api_base, self.profile_id.as_deref(), &model);
+        let responses_api = self.force_responses_api
+            || model_uses_responses_api(&self.api_base, self.profile_id.as_deref(), &model);
         let reasoning_effort = self.reasoning_effort();
         let thinking_override = Self::thinking_override();
         // Moonshot's dedicated Kimi coding endpoint enables thinking server-side
@@ -159,7 +159,7 @@ impl Provider for OpenRouterProvider {
             });
         }
 
-        if let Some(max_tokens) = self.max_tokens {
+        if let Some(max_tokens) = self.model_max_output_tokens() {
             request["max_tokens"] = serde_json::json!(max_tokens);
         }
 
@@ -252,8 +252,13 @@ impl Provider for OpenRouterProvider {
                 tools,
                 system,
                 &model,
-                reasoning_effort.as_deref(),
-                self.max_tokens,
+                reasoning_effort
+                    .as_deref()
+                    .map(|effort| {
+                        jcode_base::prompt::swarm_root_reasoning_effort(effort).unwrap_or(effort)
+                    })
+                    .filter(|effort| *effort != "none" || self.sends_none_effort()),
+                self.model_max_output_tokens(),
                 jcode_provider_openrouter::request::sanitize_tool_parameters_schema,
             );
             if let Some(extra) = self.extra_body.as_ref()
@@ -503,7 +508,8 @@ impl Provider for OpenRouterProvider {
         }
         let requested = effort.trim().to_ascii_lowercase();
         let mut accepted = self.available_efforts().contains(&requested.as_str());
-        if !self.supports_deepseek_reasoning_effort()
+        if self.configured_model_efforts().is_empty()
+            && !self.supports_deepseek_reasoning_effort()
             && !self.supports_openai_reasoning_effort()
             && requested == "max"
         {
@@ -525,7 +531,10 @@ impl Provider for OpenRouterProvider {
     }
 
     fn available_efforts(&self) -> Vec<&'static str> {
-        if self.supports_deepseek_reasoning_effort() {
+        let configured = self.configured_model_efforts();
+        if !configured.is_empty() {
+            configured
+        } else if self.supports_deepseek_reasoning_effort() {
             jcode_provider_core::DEEPSEEK_SELECTABLE_EFFORTS.to_vec()
         } else if self.supports_openai_reasoning_effort() {
             jcode_provider_core::OPENAI_SELECTABLE_EFFORTS.to_vec()
@@ -848,6 +857,8 @@ impl Provider for OpenRouterProvider {
             reasoning_effort_support: self.reasoning_effort_support,
             disable_reasoning_heuristics: self.disable_reasoning_heuristics,
             static_reasoning_config: self.static_reasoning_config.clone(),
+            static_model_parameters: self.static_model_parameters.clone(),
+            force_responses_api: self.force_responses_api,
             max_tokens: self.max_tokens,
             extra_body: self.extra_body.clone(),
             static_models: self.static_models.clone(),
@@ -905,7 +916,7 @@ impl OpenRouterProvider {
         if !api_tools.is_empty() {
             request["tool_choice"] = serde_json::json!("auto");
         }
-        if let Some(max_tokens) = self.max_tokens {
+        if let Some(max_tokens) = self.model_max_output_tokens() {
             request["max_output_tokens"] = serde_json::json!(max_tokens);
         }
         if let Some(effort) = self.reasoning_effort() {

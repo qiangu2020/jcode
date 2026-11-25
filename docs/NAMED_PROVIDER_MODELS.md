@@ -76,4 +76,7 @@ For OMP, inspect `omp models anthropic --json` and
 Native overrides take precedence over refreshed catalog values. Named profiles
 keep their own model context windows, so a gateway and native OAuth can use the
 same model ID with different limits. Remove an override to return to catalog or
-built-in defaults.
+built-in defaults. On Claude models with an opt-in long-context path, a configured
+budget above 200,000 tokens also selects the `context-1m` request beta. This does
+not enable long context on models that have no supported opt-in path, or change
+account entitlements.

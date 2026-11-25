@@ -23,8 +23,19 @@ mod catalog;
 use jcode_base::auth;
 use jcode_base::auth::oauth;
 use jcode_provider_core::{EventStream, NativeToolResultSender, Provider};
-fn oauth_beta_headers(model: &str) -> &'static str {
-    jcode_provider_core::anthropic_oauth_beta_headers(model)
+fn needs_long_context_beta(model: &str, context_window: usize) -> bool {
+    jcode_provider_core::anthropic_is_1m_model(model)
+        || (context_window > 200_000
+            && jcode_provider_core::anthropic_context_mode(model)
+                == jcode_provider_core::AnthropicContextMode::OptIn1M)
+}
+
+fn oauth_beta_headers(model: &str, context_window: usize) -> &'static str {
+    if needs_long_context_beta(model, context_window) {
+        jcode_provider_core::ANTHROPIC_OAUTH_BETA_HEADERS_1M
+    } else {
+        jcode_provider_core::ANTHROPIC_OAUTH_BETA_HEADERS
+    }
 }
 
 use anyhow::{Context, Result};
@@ -2028,7 +2039,7 @@ async fn stream_response(
         // 3. Multiple beta headers
         // 4. ?beta=true query param (in URL above)
         let beta_header = anthropic_beta_header_with_thinking(
-            oauth_beta_headers(model_name),
+            oauth_beta_headers(model_name, context_window::resolve(model_name)),
             request.thinking.is_some(),
         );
         let beta_header = reasoning_request::with_binding_beta(&beta_header, &request.thinking);
@@ -2041,11 +2052,12 @@ async fn stream_response(
     } else {
         // Direct API keys use x-api-key
         // Include prompt-caching beta header
-        let beta_header = if is_1m_model(model_name) {
-            "prompt-caching-2024-07-31,context-1m-2025-08-07"
-        } else {
-            "prompt-caching-2024-07-31"
-        };
+        let beta_header =
+            if needs_long_context_beta(model_name, context_window::resolve(model_name)) {
+                "prompt-caching-2024-07-31,context-1m-2025-08-07"
+            } else {
+                "prompt-caching-2024-07-31"
+            };
         let beta_header =
             anthropic_beta_header_with_thinking(beta_header, request.thinking.is_some());
         let beta_header = reasoning_request::with_binding_beta(&beta_header, &request.thinking);

@@ -806,6 +806,9 @@ pub struct OpenRouterProvider {
     disable_reasoning_heuristics: bool,
     /// Per-model `(supports effort, default effort)` overrides from a named profile.
     static_reasoning_config: HashMap<String, (Option<bool>, Option<String>)>,
+    static_model_parameters: HashMap<String, jcode_base::config::NamedProviderModelConfig>,
+    /// Named profile `api = "responses"` forces the OpenAI Responses wire.
+    force_responses_api: bool,
     max_tokens: Option<u32>,
     /// Extra top-level JSON object fields merged into every chat/completions
     /// request body (e.g. NVIDIA NIM DeepSeek-V4 `chat_template_kwargs`).
@@ -844,26 +847,29 @@ impl OpenRouterProvider {
     ) -> bool {
         if self.supports_deepseek_reasoning_effort() {
             let effort = match effort {
-                "minimal" => "low",
-                "xhigh" => "high",
+                "minimal" if !self.configured_model_efforts().contains(&"minimal") => "low",
+                "xhigh" if !self.configured_model_efforts().contains(&"xhigh") => "high",
                 other => other,
             };
             // Opted-in compatible endpoints may require explicit `none` to disable thinking.
             // Preserve omission for built-in and heuristic provider contracts.
-            if effort == "none" && self.reasoning_effort_support != Some(true) {
+            if effort == "none" && !self.sends_none_effort() {
                 return false;
             }
             request["reasoning_effort"] = serde_json::json!(effort);
         } else if self.supports_openai_reasoning_effort() {
             // Strict endpoints such as Mistral reject the UX alias `max`.
-            let effort = if strict_openai_schema && effort == "max" {
+            let effort = if strict_openai_schema
+                && effort == "max"
+                && !self.configured_model_efforts().contains(&"max")
+            {
                 "xhigh"
             } else {
                 effort
             };
             // Opted-in compatible endpoints may require explicit `none` to disable thinking.
             // Preserve omission for built-in and heuristic provider contracts.
-            if effort == "none" && self.reasoning_effort_support != Some(true) {
+            if effort == "none" && !self.sends_none_effort() {
                 return false;
             }
             request["reasoning_effort"] = serde_json::json!(effort);
@@ -873,6 +879,11 @@ impl OpenRouterProvider {
         ) {
             let effort = if effort == "max" { "xhigh" } else { effort };
             request["reasoning"] = serde_json::json!({"effort": effort});
+        } else if !self.configured_model_efforts().is_empty() {
+            if effort == "none" && !self.sends_none_effort() {
+                return false;
+            }
+            request["reasoning_effort"] = serde_json::json!(effort);
         } else {
             return false;
         }
@@ -963,6 +974,56 @@ impl OpenRouterProvider {
             .unwrap_or_default()
     }
 
+    fn model_parameters(&self) -> Option<&jcode_base::config::NamedProviderModelConfig> {
+        self.static_model_parameters
+            .get(&self.model_snapshot().trim().to_ascii_lowercase())
+    }
+
+    fn model_max_output_tokens(&self) -> Option<u32> {
+        self.model_parameters()
+            .and_then(|model| model.max_output_tokens)
+            .or(self.max_tokens)
+    }
+
+    /// Explicit per-model effort list. Non-required models can always select
+    /// `none`; `reasoning_required` models can never select it.
+    fn configured_model_efforts(&self) -> Vec<&'static str> {
+        let Some(model) = self
+            .model_parameters()
+            .filter(|model| !model.reasoning_efforts.is_empty())
+        else {
+            return Vec::new();
+        };
+        let mut efforts: Vec<&'static str> = Vec::new();
+        if !model.reasoning_required {
+            efforts.push("none");
+        }
+        for effort in &model.reasoning_efforts {
+            let effort = match effort.trim().to_ascii_lowercase().as_str() {
+                "minimal" => "minimal",
+                "low" => "low",
+                "medium" => "medium",
+                "high" => "high",
+                "xhigh" => "xhigh",
+                "max" => "max",
+                "swarm" => "swarm",
+                _ => continue,
+            };
+            if !efforts.contains(&effort) {
+                efforts.push(effort);
+            }
+        }
+        efforts
+    }
+
+    fn sends_none_effort(&self) -> bool {
+        self.reasoning_effort_support == Some(true)
+            || self
+                .model_parameters()
+                .and_then(|model| model.reasoning_disable_mode.as_deref())
+                == Some("none-effort")
+    }
+
     fn model_reasoning_config(&self) -> Option<&(Option<bool>, Option<String>)> {
         let model = self.model_snapshot().trim().to_ascii_lowercase();
         self.static_reasoning_config.get(&model)
@@ -989,7 +1050,8 @@ impl OpenRouterProvider {
     }
 
     pub(crate) fn supports_any_reasoning_effort(&self) -> bool {
-        self.supports_deepseek_reasoning_effort()
+        !self.configured_model_efforts().is_empty()
+            || self.supports_deepseek_reasoning_effort()
             || self.supports_openai_reasoning_effort()
             || Self::profile_supports_unified_reasoning(
                 self.profile_id.as_deref(),
@@ -998,6 +1060,13 @@ impl OpenRouterProvider {
     }
 
     pub(crate) fn normalize_reasoning_effort_for_self(&self, effort: &str) -> Option<String> {
+        if !self.configured_model_efforts().is_empty() {
+            let effort = effort.trim().to_ascii_lowercase();
+            return self
+                .configured_model_efforts()
+                .contains(&effort.as_str())
+                .then_some(effort);
+        }
         if self.supports_deepseek_reasoning_effort() {
             Self::normalize_reasoning_effort(effort)
         } else if self.supports_openai_reasoning_effort() {
@@ -1439,6 +1508,16 @@ impl OpenRouterProvider {
             reasoning_effort_support: profile.supports_reasoning_effort,
             disable_reasoning_heuristics: profile.disable_reasoning_heuristics,
             static_reasoning_config,
+            force_responses_api: profile.api.as_deref().is_some_and(|api| {
+                let api = api.trim();
+                api.eq_ignore_ascii_case("responses")
+                    || api.eq_ignore_ascii_case("openai-responses")
+            }),
+            static_model_parameters: profile
+                .models
+                .iter()
+                .map(|model| (model.id.trim().to_ascii_lowercase(), model.clone()))
+                .collect(),
             max_tokens: Self::configured_max_tokens(Some(profile_name)),
             extra_body: Self::resolve_extra_body(
                 profile.extra_body.as_ref(),
@@ -1688,6 +1767,8 @@ impl OpenRouterProvider {
             reasoning_effort_support: None,
             disable_reasoning_heuristics: false,
             static_reasoning_config: HashMap::new(),
+            static_model_parameters: HashMap::new(),
+            force_responses_api: false,
             max_tokens,
             extra_body,
             static_models,
@@ -1745,6 +1826,8 @@ impl OpenRouterProvider {
             reasoning_effort_support: Some(false),
             disable_reasoning_heuristics: true,
             static_reasoning_config: HashMap::new(),
+            static_model_parameters: HashMap::new(),
+            force_responses_api: false,
             max_tokens: Self::configured_max_tokens(None),
             extra_body: None,
             static_models,
@@ -1794,6 +1877,8 @@ impl OpenRouterProvider {
             reasoning_effort_support: None,
             disable_reasoning_heuristics: false,
             static_reasoning_config: HashMap::new(),
+            static_model_parameters: HashMap::new(),
+            force_responses_api: false,
             max_tokens: Self::configured_max_tokens(None),
             extra_body: Self::resolve_extra_body(None, DEFAULT_ENV_FILE),
             static_models: Vec::new(),
@@ -2001,6 +2086,8 @@ impl OpenRouterProvider {
                 reasoning_effort_support: None,
                 disable_reasoning_heuristics: false,
                 static_reasoning_config: HashMap::new(),
+            static_model_parameters: HashMap::new(),
+            force_responses_api: false,
                 max_tokens: None,
                 extra_body: None,
                 static_models: Vec::new(),
@@ -2860,3 +2947,7 @@ mod muse_native_tests;
 #[cfg(test)]
 #[path = "placeholder_default_tests.rs"]
 mod placeholder_default_tests;
+
+#[cfg(test)]
+#[path = "named_model_parameters_tests.rs"]
+mod named_model_parameters_tests;
