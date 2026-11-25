@@ -431,6 +431,10 @@ fn apply_grok_cli_turn_headers(
 
 #[derive(Debug, Clone)]
 enum ProviderAuth {
+    ConfiguredHeaders {
+        auth: Box<ProviderAuth>,
+        headers: reqwest::header::HeaderMap,
+    },
     AuthorizationBearer {
         token: String,
         label: String,
@@ -457,6 +461,9 @@ enum ProviderAuth {
 impl ProviderAuth {
     async fn apply(&self, req: reqwest::RequestBuilder) -> Result<reqwest::RequestBuilder> {
         match self {
+            Self::ConfiguredHeaders { auth, headers } => {
+                Box::pin(auth.apply(req.headers(headers.clone()))).await
+            }
             Self::AuthorizationBearer { token, .. } => Ok(req.bearer_auth(token)),
             Self::HeaderValue {
                 header_name, value, ..
@@ -479,6 +486,7 @@ impl ProviderAuth {
 
     fn label(&self) -> &str {
         match self {
+            Self::ConfiguredHeaders { auth, .. } => auth.label(),
             Self::AuthorizationBearer { label, .. } => label,
             Self::HeaderValue { label, .. } => label,
             Self::AzureEntra { label } => label,
@@ -1395,6 +1403,16 @@ impl OpenRouterProvider {
         let api_base = normalize_api_base(&profile.base_url).ok_or_else(|| {
             anyhow::anyhow!("Provider profile '{}' has invalid base_url", profile_name)
         })?;
+        let headers: reqwest::header::HeaderMap = profile
+            .headers
+            .iter()
+            .map(|(name, value)| {
+                Ok((
+                    name.parse::<HeaderName>()?,
+                    value.parse::<reqwest::header::HeaderValue>()?,
+                ))
+            })
+            .collect::<Result<_>>()?;
         let auth_profile = profile.clone();
         let auth: AuthResolver = Arc::new(move || {
             let key_env = auth_profile
@@ -1406,7 +1424,7 @@ impl OpenRouterProvider {
             let key = key_env
                 .and_then(|name| load_named_profile_api_key(name, &auth_profile))
                 .or_else(|| auth_profile.api_key.clone());
-            Ok(match auth_profile.auth {
+            let auth = match auth_profile.auth {
                 jcode_base::config::NamedProviderAuth::None => ProviderAuth::None {
                     label: "local endpoint (no auth)".to_string(),
                 },
@@ -1430,6 +1448,14 @@ impl OpenRouterProvider {
                         .ok_or_else(|| anyhow::anyhow!("{} not found in environment", key_label))?,
                     label: key_label,
                 },
+            };
+            Ok(if headers.is_empty() {
+                auth
+            } else {
+                ProviderAuth::ConfiguredHeaders {
+                    auth: Box::new(auth),
+                    headers: headers.clone(),
+                }
             })
         });
         auth()?;

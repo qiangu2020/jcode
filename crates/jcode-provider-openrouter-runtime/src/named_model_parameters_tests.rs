@@ -26,6 +26,12 @@ fn provider(models: Vec<NamedProviderModelConfig>) -> OpenRouterProvider {
         api: Some("openai-responses".to_string()),
         model_catalog: false,
         disable_reasoning_heuristics: true,
+        headers: [
+            ("User-Agent".into(), "migration-test-client/1.0".into()),
+            ("originator".into(), "migration-test".into()),
+            ("x-codex-beta-features".into(), "none".into()),
+        ]
+        .into(),
         models,
         ..Default::default()
     };
@@ -52,7 +58,38 @@ fn body(p: OpenRouterProvider, setup: impl FnOnce(&OpenRouterProvider)) -> serde
     });
     let raw = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
     assert!(raw.starts_with("POST /v1/responses "), "{raw}");
+    assert_named_headers(&raw);
     serde_json::from_str(raw.split("\r\n\r\n").nth(1).unwrap()).unwrap()
+}
+
+fn assert_named_headers(raw: &str) {
+    let headers = raw.split("\r\n\r\n").next().unwrap().to_ascii_lowercase();
+    for expected in [
+        "user-agent: migration-test-client/1.0",
+        "originator: migration-test",
+        "x-codex-beta-features: none",
+    ] {
+        assert!(headers.lines().any(|line| line == expected), "{headers}");
+    }
+}
+
+#[tokio::test]
+async fn named_headers_preserve_anthropic_catalog_auth_rules() {
+    let p = provider(Vec::new());
+    let request = (p.auth)()
+        .unwrap()
+        .apply_catalog(
+            p.client.get("https://api.anthropic.com/v1/models"),
+            "https://api.anthropic.com/v1",
+        )
+        .await
+        .unwrap()
+        .build()
+        .unwrap();
+    assert_eq!(request.headers()["x-api-key"], "test");
+    assert_eq!(request.headers()["user-agent"], "migration-test-client/1.0");
+    assert_eq!(request.headers()["originator"], "migration-test");
+    assert!(request.headers().contains_key("anthropic-version"));
 }
 
 #[test]
@@ -111,6 +148,7 @@ fn fork_preserves_model_parameters_and_none_is_omitted_without_disable_mode() {
     });
     let raw = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
     assert!(raw.starts_with("POST /v1/responses "), "{raw}");
+    assert_named_headers(&raw);
     assert!(
         raw.to_ascii_lowercase()
             .contains("authorization: bearer test"),
